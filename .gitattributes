@@ -1,0 +1,3 @@
+# Check out text files with LF endings everywhere, Windows included: tests
+# compare generated files (CHANGELOG.md, THIRD_PARTY_LICENSES.md) byte for byte.
+* text=auto eol=lf

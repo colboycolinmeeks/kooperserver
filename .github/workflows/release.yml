@@ -1,0 +1,53 @@
+# Publishes a GitHub release when a version tag is pushed:
+#
+#   git tag -a v1.0.1 -m "Kooper Server 1.0.1"
+#   git push origin v1.0.1
+#
+# The tag must match `Version` in internal/version/version.go, and that
+# version must have an entry in `Releases` (its notes become the release
+# description). The release carries builds for Linux, macOS, Windows and
+# FreeBSD, plus SHA256SUMS.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload its files
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Check the tag matches the version in the code
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          code="$(make -s version)"
+          if [ "$tag" != "$code" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Version $code in internal/version/version.go"
+            exit 1
+          fi
+
+      - name: Format check, vet and tests
+        run: make check
+
+      - name: Build archives, checksums and release notes
+        run: make package
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(make -s version)"
+          release="$(go run ./cmd/ks --version | sed -n 's/^  Release: *//p')"
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            --title "Kooper Server $version — $release" \
+            --notes-file dist/RELEASE_NOTES.md \
+            --verify-tag

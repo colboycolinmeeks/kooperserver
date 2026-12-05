@@ -1,0 +1,14 @@
+# Build output (make build / make release / make package / make cover)
+/bin/
+/dist/
+coverage.out
+coverage.html
+
+# The ks executable, wherever a plain `go build` leaves it: in the repository
+# root (`go build ./cmd/ks`), or named after the module (`go build .`)
+/ks
+/ks.exe
+/kooperserver
+/kooperserver.exe
+/cmd/ks/ks
+/cmd/ks/ks.exe

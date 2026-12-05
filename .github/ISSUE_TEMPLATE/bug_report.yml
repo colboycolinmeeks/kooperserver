@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in Kooper Server doesn't work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. For security problems, please use the
+        [private reporting form](https://github.com/colboycolinmeeks/kooperserver/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ks ~/sites/blog
+        2. Press s, then save site.css
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Output of `ks --version`
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: options
+    attributes:
+      label: Options and environment variables
+      description: The command line you ran ks with, and any KS_ variables you set.
+      placeholder: e.g. ks --host 0.0.0.0 --spa ., with KS_BROWSER=firefox
+  - type: input
+    id: environment
+    attributes:
+      label: Browser, terminal and operating system
+      placeholder: e.g. Firefox 140 and iTerm2 on macOS 15, Chrome and Windows Terminal on Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Error messages, screenshots, or the request log (`L`, or `ks -s` output). Remove anything private.

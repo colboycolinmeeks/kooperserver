@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an idea for Kooper Server
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: Describe the task or problem, not just the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Kooper Server help?
+      description: A key, an option, something on the screen, or something the server does?
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Can you do it today?
+      description: What do you do now, with ks or another tool?
