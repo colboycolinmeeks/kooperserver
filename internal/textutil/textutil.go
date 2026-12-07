@@ -12,7 +12,7 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// clean makes s safe to write to a terminal by replacing control
+// Clean makes s safe to write to a terminal by replacing control
 // characters (C0, DEL, C1) and invalid UTF-8 with '?'. File names can hold
 // escape sequences that would otherwise rewrite the screen.
 func Clean(s string) string {
@@ -46,7 +46,7 @@ func Clean(s string) string {
 	return b.String()
 }
 
-// pad cleans s, then truncates or right-pads it to exactly w display cells.
+// Pad cleans s, then truncates or right-pads it to exactly w display cells.
 func Pad(s string, w int) string {
 	s = Clean(s)
 	if runewidth.StringWidth(s) > w {
@@ -55,7 +55,7 @@ func Pad(s string, w int) string {
 	return runewidth.FillRight(s, w)
 }
 
-// padLeft is pad, aligned right.
+// PadLeft is Pad, aligned right.
 func PadLeft(s string, w int) string {
 	s = Clean(s)
 	if runewidth.StringWidth(s) > w {
@@ -64,7 +64,7 @@ func PadLeft(s string, w int) string {
 	return runewidth.FillLeft(s, w)
 }
 
-// truncLeft cleans s and, if it is wider than w cells, cuts it from the
+// TruncLeft cleans s and, if it is wider than w cells, cuts it from the
 // left, marking the cut with "…".
 func TruncLeft(s string, w int) string {
 	s = Clean(s)

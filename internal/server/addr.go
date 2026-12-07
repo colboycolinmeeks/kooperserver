@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// listen opens host:port. If tryNext is set and the port can't be used,
+// Listen opens host:port. If tryNext is set and the port can't be used,
 // the next ones are tried, up to 20 in all.
 func Listen(host string, port int, tryNext bool) (net.Listener, error) {
 	const tries = 20
@@ -31,7 +31,7 @@ func Listen(host string, port int, tryNext bool) (net.Listener, error) {
 	return nil, firstErr
 }
 
-// baseURL is the URL of the server listening at addr, without a trailing
+// BaseURL is the URL of the server listening at addr, without a trailing
 // slash. A server listening on every interface is shown as localhost.
 func BaseURL(addr net.Addr) string {
 	host, port, err := net.SplitHostPort(addr.String())
@@ -44,7 +44,7 @@ func BaseURL(addr net.Addr) string {
 	return "http://" + net.JoinHostPort(host, port)
 }
 
-// networkURL is the URL other machines on the local network can use to
+// NetworkURL is the URL other machines on the local network can use to
 // reach a server listening on every interface at port, from this
 // machine's addresses; "" if it has none. Home and office networks use the
 // private ranges, so those come first, the commonest first; container and
@@ -81,13 +81,13 @@ func NetworkURL(addrs []net.Addr, port string) string {
 	return "http://" + net.JoinHostPort(best.String(), port) + "/"
 }
 
-// allInterfaces reports whether host listens on every network interface.
+// AllInterfaces reports whether host listens on every network interface.
 func AllInterfaces(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "" || (ip != nil && ip.IsUnspecified())
 }
 
-// siteURL is the URL at which the server rooted at root serves p, a path
+// SiteURL is the URL at which the server rooted at root serves p, a path
 // inside root. Folders end in '/'.
 func SiteURL(base, root, p string, isDir bool) string {
 	rel, err := filepath.Rel(root, p)

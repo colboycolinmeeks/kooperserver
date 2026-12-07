@@ -8,6 +8,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,11 +29,11 @@ import (
 	"github.com/colboycolinmeeks/kooperserver/internal/version"
 )
 
-// indexFiles are the pages served for a folder's URL, in order of
+// IndexFiles are the pages served for a folder's URL, in order of
 // preference. If a folder has neither, ks lists its files instead.
 var IndexFiles = []string{"index.html", "index.htm"}
 
-// requestLog describes one request the server answered.
+// RequestLog describes one request the server answered.
 type RequestLog struct {
 	When   time.Time
 	Method string
@@ -44,7 +47,7 @@ func (l RequestLog) String() string {
 		l.Path, l.Status, l.Took.Round(100*time.Microsecond))
 }
 
-// server serves the files in one folder over HTTP. The folder can be
+// Server serves the files in one folder over HTTP. The folder can be
 // changed while it runs.
 type Server struct {
 	mu         sync.RWMutex
@@ -52,28 +55,38 @@ type Server struct {
 	showHidden atomic.Bool
 	requests   atomic.Int64
 
-	// onRequest, if set, is called after every request, from the request's
+	// OnRequest, if set, is called after every request, from the request's
 	// goroutine. Set it before the server starts.
 	OnRequest func(RequestLog)
 
-	// allowHosts are host names accepted besides localhost, *.localhost
+	// AllowHosts are host names accepted besides localhost, *.localhost
 	// and IP addresses; see hostAllowed. Set it before the server starts.
 	AllowHosts []string
 
-	// followLinks serves through symlinks that lead out of the folder
+	// FollowLinks serves through symlinks that lead out of the folder
 	// (--follow-links). Set it before the server starts.
 	FollowLinks bool
 
-	// spa serves the top index page for page URLs that don't exist
+	// AllowCrossSite lets pages on other sites load files from ks
+	// (--allow-cross-site); see crossSite. Set it before the server starts.
+	AllowCrossSite bool
+
+	// Proxies send requests under their paths to other servers
+	// (--proxy). Set them before the server starts.
+	Proxies []Proxy
+
+	// SPA serves the top index page for page URLs that don't exist
 	// (--spa), for single-page apps that route in the browser. Set it
 	// before the server starts.
 	SPA bool
 
-	// reload is live reload, or nil if it is off (--no-reload). Set it
+	// Reload is live reload, or nil if it is off (--no-reload). Set it
 	// before the server starts.
 	Reload *Reloader
 }
 
+// New returns a server for the folder root ("" for nothing yet), showing
+// hidden files if showHidden is set.
 func New(root string, showHidden bool) *Server {
 	s := &Server{root: root}
 	s.showHidden.Store(showHidden)
@@ -88,6 +101,7 @@ func (s *Server) Close() {
 	}
 }
 
+// Root is the folder being served, or "" if nothing is.
 func (s *Server) Root() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -106,12 +120,17 @@ func (s *Server) SetRoot(dir string) {
 	}
 }
 
+// ShowHidden reports whether hidden files are listed and served.
 func (s *Server) ShowHidden() bool { return s.showHidden.Load() }
 
+// SetShowHidden sets whether hidden files are listed and served.
 func (s *Server) SetShowHidden(v bool) { s.showHidden.Store(v) }
 
+// Requests is how many of the site's requests have been answered; ks's own
+// under /__ks/ aren't counted.
 func (s *Server) Requests() int64 { return s.requests.Load() }
 
+// ServeHTTP answers one request, then counts and reports it (OnRequest).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -127,6 +146,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if host := requestHost(r.Host); !s.hostAllowed(host) {
+		http.Error(w, fmt.Sprintf("403 blocked: ks doesn't answer to the host name %q. "+
+			"It answers to localhost and IP addresses; to allow this name, start ks with --allow-host %s",
+			host, host), http.StatusForbidden)
+		return
+	}
+	if !s.AllowCrossSite && crossSite(r) {
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-site")
+		http.Error(w, "403 blocked: a page on another site asked for this. ks only lets other "+
+			"sites link to it, so they can't load or probe your files; to allow it, start ks with --allow-cross-site",
+			http.StatusForbidden)
+		return
+	}
+	// Proxied requests get the other server's answer as it is, headers and
+	// all, so before ks adds its own.
+	if p := s.proxyFor(r.URL.Path); p != nil {
+		p.handler.ServeHTTP(w, r)
+		return
+	}
+
 	// A development server: always show the file as it is now. no-cache
 	// lets the browser keep a copy but makes it check with ks before each
 	// use, so unchanged files come back as a short 304 (see setETag).
@@ -134,12 +173,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// Serve files as the type their extension says, never as a guess: a
 	// text file must not be shown as a web page.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-
-	if host := requestHost(r.Host); !s.hostAllowed(host) {
-		http.Error(w, fmt.Sprintf("403 blocked: ks doesn't answer to the host name %q. "+
-			"It answers to localhost and IP addresses; to allow this name, start ks with --allow-host %s",
-			host, host), http.StatusForbidden)
-		return
+	if !s.AllowCrossSite {
+		// For browsers too old to send Sec-Fetch-Site: they don't let a
+		// page on another site use the response.
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-site")
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -165,19 +202,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// os.Root keeps every lookup inside the folder, including through
-	// symlinks, so a link to /etc can't be followed out of it. With
-	// --follow-links, os.DirFS follows them; it still refuses "..".
-	var fsys fs.FS = os.DirFS(dir)
-	if !s.FollowLinks {
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			http.Error(w, "500 the folder being served can't be opened", http.StatusInternalServerError)
-			return
-		}
-		defer root.Close()
-		fsys = root.FS()
+	fsys, done, err := s.siteFS(dir)
+	if err != nil {
+		http.Error(w, "500 the folder being served can't be opened", http.StatusInternalServerError)
+		return
 	}
+	defer done()
 
 	urlPath := r.URL.Path
 	if !strings.HasPrefix(urlPath, "/") {
@@ -188,7 +218,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		name = "."
 	}
 	if !s.ShowHidden() && hasHiddenPart(name) {
-		http.NotFound(w, r)
+		s.notFound(w, r, fsys, dir, "")
+		return
+	}
+	if windowsAlias(runtime.GOOS, fsys, name) {
+		s.notFound(w, r, fsys, dir, "")
 		return
 	}
 
@@ -198,6 +232,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "403 forbidden", http.StatusForbidden)
 		return
 	case err != nil:
+		// Clean URLs, as static hosts serve them: /about is about.html.
+		// Only for a path with nothing there, so it never hides a file or
+		// folder, and not for /about/, where the page's relative links
+		// would break.
+		if name != "." && !strings.HasSuffix(urlPath, "/") {
+			if info, err := fs.Stat(fsys, name+".html"); err == nil && info.Mode().IsRegular() {
+				s.sendFile(w, r, fsys, dir, name+".html", info)
+				return
+			}
+		}
 		// A single-page app routes in the browser: send its page for any
 		// page URL it doesn't have a file for.
 		if s.SPA && strings.Contains(r.Header.Get("Accept"), "text/html") {
@@ -208,13 +252,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		http.NotFound(w, r)
+		s.notFound(w, r, fsys, dir, name)
 		return
 	}
 
 	if !info.IsDir() {
 		if !info.Mode().IsRegular() {
-			http.NotFound(w, r)
+			s.notFound(w, r, fsys, dir, "")
 			return
 		}
 		s.sendFile(w, r, fsys, dir, name, info)
@@ -245,6 +289,56 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.list(w, r, fsys, name, urlPath)
 }
 
+// notFoundPage is the page static hosts send for a path with no file.
+const notFoundPage = "404.html"
+
+// notFound answers a path the site has no file for, with status 404: with
+// the site's own 404.html, as GitHub Pages, Netlify and Cloudflare Pages
+// do, or else a plain message. With live reload, the page reloads when
+// 404.html changes, or when name, the missing file, appears ("" for a path
+// that isn't simply missing, such as a hidden file's).
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request, fsys fs.FS, dir, name string) {
+	if s.Reload != nil && name != "" {
+		s.Reload.track(filepath.Join(dir, filepath.FromSlash(name)), r.URL.Path)
+	}
+	info, err := fs.Stat(fsys, notFoundPage)
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	page, err := fs.ReadFile(fsys, notFoundPage)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if s.Reload != nil {
+		s.Reload.track(filepath.Join(dir, notFoundPage), r.URL.Path)
+		page = injectReload(page)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	if r.Method != http.MethodHead {
+		w.Write(page)
+	}
+}
+
+// siteFS opens the folder dir as the server sees it, and returns a func to
+// close it. os.Root keeps every lookup inside the folder, including
+// through symlinks, so a link to /etc can't be followed out of it. With
+// --follow-links, os.DirFS follows them; it still refuses "..".
+// BehindLink asks the same question through it, so the UI's answer is
+// always the server's.
+func (s *Server) siteFS(dir string) (fs.FS, func(), error) {
+	if s.FollowLinks {
+		return os.DirFS(dir), func() {}, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return root.FS(), func() { root.Close() }, nil
+}
+
 // sendFile sends the file name of fsys, a regular file whose details are
 // info, from the served folder dir. With live reload, it is remembered so
 // that changes reach the page, and HTML pages get the reload script.
@@ -256,6 +350,13 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, di
 	}
 	s.Reload.track(filepath.Join(dir, filepath.FromSlash(name)), r.URL.Path)
 	if !isHTML(name) {
+		// The same URL is the viewer page when opened in a tab and the
+		// file itself in the viewer's frame: keep the two apart in caches.
+		w.Header().Add("Vary", "Sec-Fetch-Dest")
+		if ctype := contentType(fsys, name); openedInTab(r) && shownInline(ctype) {
+			sendViewer(w, r, name, ctype)
+			return
+		}
 		setETag(w, info, "")
 		http.ServeFileFS(w, r, fsys, name)
 		return
@@ -333,6 +434,68 @@ func (s *Server) hostAllowed(host string) bool {
 	return false
 }
 
+// crossSite reports whether r was sent by a page on another site, other
+// than to open ks in a tab. The browser says who asked in Sec-Fetch-Site,
+// which pages can't change. A request without it (curl, an old browser)
+// isn't counted.
+//
+// The host check stops other sites reading ks's answers, but a page on any
+// site can still load files from ks without reading them: an <img> that
+// loads or fails tells it whether a file exists, a <script> runs your
+// JavaScript in its own page, where it can read what the script defines,
+// and a frame shows your pages inside its own. Opening ks in a tab, from
+// a link or a bookmark, is still allowed. So are requests from the same
+// site, such as a page on localhost:3000 loading from localhost:8080.
+//
+// Only a GET or HEAD counts as opening ks: a form on another site that
+// POSTs to ks is a navigation too, and through --proxy it could change
+// data on your backend.
+func crossSite(r *http.Request) bool {
+	opening := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document"
+	return r.Header.Get("Sec-Fetch-Site") == "cross-site" && !opening
+}
+
+// windowsAlias reports whether, on Windows (goos), the slash-separated
+// path name of fsys could reach a file by another name than its own, and
+// so get past the hidden-file rule:
+//
+//   - a short name: NTFS can give each file an 8.3 name as well, so .env
+//     may also be ENV~1, which doesn't start with '.'. A part with '~' is
+//     allowed only if a file in its folder really has that name;
+//   - a ':' (a named stream, as in .env::$DATA, or a drive);
+//   - a '\', which Windows reads as a separator, so sub\.env would be a
+//     path to .env that hasHiddenPart, splitting only at '/', can't see.
+//
+// No real Windows file name has ':' or '\', so refusing them costs
+// nothing.
+func windowsAlias(goos string, fsys fs.FS, name string) bool {
+	if goos != "windows" {
+		return false
+	}
+	parts := strings.Split(name, "/")
+	for i, part := range parts {
+		if strings.ContainsAny(part, `:\`) {
+			return true
+		}
+		if !strings.Contains(part, "~") {
+			continue
+		}
+		dir := "."
+		if i > 0 {
+			dir = path.Join(parts[:i]...)
+		}
+		entries, err := fs.ReadDir(fsys, dir)
+		if err != nil {
+			return true
+		}
+		if !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.EqualFold(e.Name(), part) }) {
+			return true
+		}
+	}
+	return false
+}
+
 // hasHiddenPart reports whether any element of the slash-separated path
 // name starts with '.', apart from .well-known.
 func hasHiddenPart(name string) bool {
@@ -344,11 +507,13 @@ func hasHiddenPart(name string) bool {
 	return false
 }
 
+// IsHidden reports whether name, one element of a path, is a hidden file
+// or folder: it starts with '.', apart from .well-known.
 func IsHidden(name string) bool {
 	return strings.HasPrefix(name, ".") && name != "." && name != ".." && name != ".well-known"
 }
 
-// findIndex returns the name of the index page in the folder dir of fsys,
+// FindIndex returns the name of the index page in the folder dir of fsys,
 // or "" if it has none.
 func FindIndex(fsys fs.FS, dir string) string {
 	for _, n := range IndexFiles {
@@ -379,3 +544,14 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 }
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// Hijack hands over the connection, as the proxy does for a WebSocket. It
+// writes 101 Switching Protocols on the connection itself, not through
+// WriteHeader, so note it here for the log.
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	if err == nil && !r.wrote {
+		r.status, r.wrote = http.StatusSwitchingProtocols, true
+	}
+	return conn, rw, err
+}

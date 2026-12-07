@@ -76,11 +76,14 @@ fmt-check: ## Fail if any Go file needs formatting
 vet: ## Run go vet
 	$(GO) vet ./...
 
+# staticcheck, pinned so everyone and CI run the same checks. `go run`
+# fetches it into the module cache the first time; staticcheck.conf turns
+# on the checks that doc comments start with the name they describe.
+STATICCHECK ?= honnef.co/go/tools/cmd/staticcheck@v0.8.2
+
 .PHONY: lint
-lint: vet ## Run golangci-lint or staticcheck if installed (always runs vet)
-	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run ./...; \
-	elif command -v staticcheck >/dev/null 2>&1; then staticcheck ./...; \
-	else echo "golangci-lint/staticcheck not installed; ran go vet only"; fi
+lint: vet ## Run go vet and staticcheck (pinned; see staticcheck.conf)
+	$(GO) run $(STATICCHECK) ./...
 
 .PHONY: tidy
 tidy: ## Tidy go.mod / go.sum
@@ -91,7 +94,7 @@ deps: ## Download module dependencies
 	$(GO) mod download
 
 .PHONY: check
-check: fmt-check vet test-race ## Everything CI should run: format check, vet, tests with the race detector
+check: fmt-check lint test-race ## Everything CI should run: format check, vet, staticcheck, tests with the race detector
 
 .PHONY: install
 install: ## Install ks into $GOBIN (or $GOPATH/bin)

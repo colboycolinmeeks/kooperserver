@@ -12,3 +12,6 @@ coverage.html
 /kooperserver.exe
 /cmd/ks/ks
 /cmd/ks/ks.exe
+
+# Local review notes, not part of the project
+/RECOMMENDATIONS.md

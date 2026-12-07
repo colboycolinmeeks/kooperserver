@@ -18,7 +18,7 @@ import (
 // absent, e.g. KS_BROWSER="firefox --new-tab".
 const browserEnv = "KS_BROWSER"
 
-// openBrowser opens u in the user's browser and returns once the browser
+// OpenBrowser opens u in the user's browser and returns once the browser
 // has been started.
 func OpenBrowser(u string) error {
 	return startDetached(BrowserCommand(runtime.GOOS, os.Getenv(browserEnv), u))

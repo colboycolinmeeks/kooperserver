@@ -7,6 +7,59 @@ same notes are shown in the program when you press **w** (What's new).
 Versions follow [semantic versioning](https://semver.org); downloads are on
 the [releases page](https://github.com/colboycolinmeeks/kooperserver/releases).
 
+## [1.1.0](https://github.com/colboycolinmeeks/kooperserver/releases/tag/v1.1.0) — Live Files (2026-12-07)
+
+Live reload now reloads only the pages that use what you saved, works with any number of tabs, and shows you it's working. Your site also behaves the way it will once deployed, a phone can open it from a QR code, and other websites can no longer reach your files. And a good few bugs are fixed: see the end.
+
+### New: live reload that knows what each page uses
+
+When you save a file, only the tabs that use it reload. The rest keep their place, and anything you've typed in them.
+
+- A page reloads when you save the page itself or anything it loaded: its images, scripts, fonts, or a stylesheet pulled in with `@import`.
+- A stylesheet the page links to is still swapped in place, without a reload.
+- A page open at two addresses (`/` and `/index.html`), or at several `--spa` routes, reloads at each.
+- A text file opened by itself keeps its scroll position when it reloads. An image opened by itself fits the window; click it for full size.
+
+### New: see that live reload is working
+
+If a page doesn't reload, you can now tell why.
+
+- The title shows how many pages are listening: `live: 2 pages`, `live: no pages open`, or `live reload off` with `--no-reload`.
+- When you save, the status line names the file: `Changed about.html · reloading the pages that use it`.
+- The browser's console says when a page connects (`ks: live reload on`), loses touch with ks, or reloads. With `--serve`, the log shows the page count and each change.
+
+### New: works like your host
+
+Your site behaves the way it will on GitHub Pages, Netlify, Cloudflare Pages or Vercel.
+
+- Clean URLs: `/about` serves `about.html` when nothing called `about` exists. `/about/` doesn't, so the page's relative links keep working.
+- A missing page gets your site's own `404.html`, with status 404. With live reload, it turns into the real page as soon as you create the file.
+- `--proxy /api=http://localhost:3000` sends `/api/users` to `http://localhost:3000/api/users`, so the site and its API share an origin and need no CORS setup. Every method and WebSockets go through; give it more than once for more paths. If the backend is down, the request gets a 502 that says why.
+
+### New: open it on your phone
+
+- Start ks with `--host 0.0.0.0`, press `Q`, and point your phone's camera at the QR code: it opens what's under the cursor. Any key closes it.
+- `Y` and `Q` also work when `--host` is one of this machine's own network addresses.
+
+### New: every action in a menu
+
+- `m` opens a menu of every action: move with `↑↓` and press `enter`, or press the action's own key. `esc` closes it.
+- The footer always ends with `m menu` and `q quit`, so every action is one key away, whatever the size of the window.
+
+### Safety
+
+- Other websites you visit can no longer load your files into their pages, or find out which exist. Links to ks still work, and so do pages on the same site, such as localhost:3000 loading from localhost:8080.
+- `--allow-cross-site` lets other sites load files from ks, if you need that.
+
+### Bug fixes
+
+- Live reload didn't work for a file other than an HTML page opened in a tab by itself, such as a stylesheet, text or JSON file, image or PDF.
+- With 6 tabs already open on a site, the 7th came up blank: each tab held one of the 6 connections a browser allows to ks. All tabs now share one.
+- Saving any file reloaded every open tab, even the ones that didn't use it.
+- On a small screen, the footer's keys were cut off mid-word. It now shows the ones that fit, most used first.
+- Help and What's new cut long lines off at the edge of the window. They now wrap.
+- On Windows, a hidden file such as `.env` could be reached by another name: its short name (`ENV~1`), a named stream (`.env::$DATA`), or a path with `\` in it.
+
 ## [1.0.0](https://github.com/colboycolinmeeks/kooperserver/releases/tag/v1.0.0) — First Release (2026-12-05)
 
 The first public release of Kooper Server (`ks`).

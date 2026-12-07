@@ -58,6 +58,11 @@ func TestReloadScriptInPages(t *testing.T) {
 	if js.Code != 200 || !strings.HasPrefix(js.Header().Get("Content-Type"), "text/javascript") {
 		t.Errorf("script: %d %q", js.Code, js.Header().Get("Content-Type"))
 	}
+	worker := get(t, s, "GET", workerScript+"?v=1")
+	if worker.Code != 200 || !strings.HasPrefix(worker.Header().Get("Content-Type"), "text/javascript") ||
+		!strings.Contains(body(t, worker), ReloadEvents) {
+		t.Errorf("worker: %d %q", worker.Code, worker.Header().Get("Content-Type"))
+	}
 	if n := s.Requests(); n != 3 {
 		t.Errorf("counted %d requests; ks's own shouldn't count", n)
 	}
@@ -107,12 +112,33 @@ func TestReloaderChanges(t *testing.T) {
 		t.Errorf("the same changes were reported twice: %q", c)
 	}
 
+	// A file sent for several URLs (/ and /index.html, or --spa routes)
+	// is reported under each, so every page showing it reloads.
+	idx := filepath.Join(dir, "index.html")
+	testutil.WriteFiles(t, dir, map[string]string{"index.html": "x"})
+	for _, u := range []string{"/", "/index.html", "/"} {
+		rl.track(idx, u)
+	}
+	if got := rl.urls[idx]; strings.Join(got, " ") != "/index.html /" {
+		t.Errorf("URLs for index.html = %q, want each once, newest last", got)
+	}
+	os.Chtimes(idx, later.Add(time.Minute), later.Add(time.Minute))
+	if c := rl.changes(); strings.Join(c, " ") != "/index.html /" {
+		t.Errorf("changes = %q, want both URLs of index.html", c)
+	}
+	for i := 0; i < maxURLs+5; i++ {
+		rl.track(idx, "/route/"+string(rune('a'+i)))
+	}
+	if n := len(rl.urls[idx]); n != maxURLs {
+		t.Errorf("kept %d URLs for one file, want %d", n, maxURLs)
+	}
+
 	// Past the cap, the oldest file is dropped.
 	for i := 0; i < maxWatched+5; i++ {
 		rl.track(filepath.Join(dir, "f", string(rune('a'+i%26))+string(rune(i))), "/x")
 	}
-	if len(rl.files) != maxWatched || len(rl.order) != maxWatched {
-		t.Errorf("watching %d files (%d in order), want %d", len(rl.files), len(rl.order), maxWatched)
+	if len(rl.files) != maxWatched || len(rl.order) != maxWatched || len(rl.urls) != maxWatched {
+		t.Errorf("watching %d files (%d in order, %d with URLs), want %d", len(rl.files), len(rl.order), len(rl.urls), maxWatched)
 	}
 }
 
@@ -124,6 +150,8 @@ func TestLiveReloadEndToEnd(t *testing.T) {
 	s.Reload = NewReloader()
 	s.Reload.interval = 20 * time.Millisecond
 	s.Reload.settle = 200 * time.Millisecond
+	told := make(chan []string, 10)
+	s.Reload.OnChange = func(paths []string) { told <- paths }
 	ts := httptest.NewServer(s)
 	defer ts.Close()
 	defer s.Close()
@@ -139,9 +167,15 @@ func TestLiveReloadEndToEnd(t *testing.T) {
 	events := make(chan string, 10)
 	go func() {
 		sc := bufio.NewScanner(resp.Body)
+		named := false // data for a named event (ks-stream), not a change
 		for sc.Scan() {
-			if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event: ") {
+				named = true
+			} else if data, ok := strings.CutPrefix(line, "data: "); ok && !named {
 				events <- data
+			} else if line == "" {
+				named = false
 			}
 		}
 		close(events)
@@ -176,6 +210,14 @@ func TestLiveReloadEndToEnd(t *testing.T) {
 	}
 	if e := next("stylesheet saved"); e != `["/site.css"]` {
 		t.Errorf("event = %s, want the stylesheet", e)
+	}
+	select {
+	case paths := <-told:
+		if len(paths) != 1 || paths[0] != "/site.css" {
+			t.Errorf("OnChange got %q, want the stylesheet", paths)
+		}
+	case <-time.After(time.Second):
+		t.Error("OnChange wasn't called")
 	}
 
 	// Serving something else: every page reloads. On a slow machine the
@@ -232,5 +274,78 @@ func TestSPA(t *testing.T) {
 	}
 	if b := body(t, page("/main.js")); b != "js" {
 		t.Errorf("--spa changed a real file: %q", b)
+	}
+}
+
+// Each stream says how many pages it carries; ks adds them up, and a late
+// report can't undo a newer one.
+func TestPagesListening(t *testing.T) {
+	s := New(t.TempDir(), false)
+	s.Reload = NewReloader()
+	calls := make(chan struct{}, 100)
+	s.Reload.OnPages = func() { calls <- struct{}{} }
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	defer s.Close()
+
+	resp, err := http.Get(ts.URL + ReloadEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	id := ""
+	for id == "" && sc.Scan() {
+		if sc.Text() == "event: ks-stream" && sc.Scan() {
+			id, _ = strings.CutPrefix(sc.Text(), "data: ")
+		}
+	}
+	if id == "" {
+		t.Fatal("the stream didn't say its number")
+	}
+	if n := s.Reload.Pages(); n != 1 {
+		t.Errorf("a stream that hasn't reported counts %d pages, want 1", n)
+	}
+	report := func(n, seq string) int {
+		t.Helper()
+		r, err := http.Get(ts.URL + pagesReport + "?stream=" + id + "&n=" + n + "&seq=" + seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	if code := report("3", "1"); code != http.StatusNoContent {
+		t.Errorf("report: %d", code)
+	}
+	if n := s.Reload.Pages(); n != 3 {
+		t.Errorf("after a report of 3: %d pages", n)
+	}
+	report("5", "1") // late: numbered no higher than the last
+	if n := s.Reload.Pages(); n != 3 {
+		t.Errorf("a late report changed the count to %d", n)
+	}
+	report("0", "2")
+	if n := s.Reload.Pages(); n != 0 {
+		t.Errorf("after a report of 0: %d pages", n)
+	}
+	if code := report("x", "9"); code != http.StatusBadRequest {
+		t.Errorf("a bad report: %d", code)
+	}
+
+	report("2", "3")
+	if n := s.Reload.Pages(); n != 2 {
+		t.Errorf("after a report of 2: %d pages", n)
+	}
+	for len(calls) > 0 { // drain: the next call is the stream closing
+		<-calls
+	}
+	resp.Body.Close() // the browser goes
+	select {
+	case <-calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnPages wasn't called when the stream closed")
+	}
+	if n := s.Reload.Pages(); n != 0 {
+		t.Errorf("after the stream closed: %d pages", n)
 	}
 }

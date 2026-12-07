@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// copyToClipboard puts text on the system clipboard, using the tool each
+// CopyToClipboard puts text on the system clipboard, using the tool each
 // system provides.
 func CopyToClipboard(text string) error {
 	args, err := ClipboardCommand(runtime.GOOS, os.Getenv("WAYLAND_DISPLAY") != "", exec.LookPath)
@@ -23,7 +23,7 @@ func CopyToClipboard(text string) error {
 	return cmd.Run()
 }
 
-// clipboardCommand picks the command that copies its input. lookPath
+// ClipboardCommand picks the command that copies its input. lookPath
 // reports whether a program is installed.
 func ClipboardCommand(goos string, wayland bool, lookPath func(string) (string, error)) ([]string, error) {
 	switch goos {

@@ -13,8 +13,8 @@ needed) and `make`. Run `make help` for every target.
 | `make debug` | Build with debug symbols and the race detector |
 | `make test` / `make test-race` | Run the tests |
 | `make cover` | Coverage summary, plus `coverage.html` |
-| `make check` | Format check, `go vet` and the tests with the race detector, as CI runs them |
-| `make fmt` / `make lint` | `gofmt`; `golangci-lint` or `staticcheck` if installed, otherwise `go vet` |
+| `make check` | Format check, `go vet`, staticcheck and the tests with the race detector, as CI runs them |
+| `make fmt` / `make lint` | `gofmt`; `go vet` and staticcheck (pinned in the Makefile, fetched by `go run`; `staticcheck.conf` also checks that doc comments start with the name they describe) |
 | `make docs` | Regenerate `CHANGELOG.md` and `THIRD_PARTY_LICENSES.md` |
 | `make licenses` | Regenerate just `THIRD_PARTY_LICENSES.md` (run it after changing dependencies) |
 | `make version` | Print the version that will be built |

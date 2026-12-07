@@ -27,7 +27,7 @@ needed), `make`, a terminal and a browser.
 git clone https://github.com/colboycolinmeeks/kooperserver.git
 cd kooperserver
 make            # builds ./bin/ks
-make check      # gofmt check, go vet and the tests with the race detector: what CI runs
+make check      # gofmt check, go vet, staticcheck and the tests with the race detector: what CI runs
 ./bin/ks ~/sites/blog
 ```
 

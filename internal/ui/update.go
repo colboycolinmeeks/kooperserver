@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -36,6 +37,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case dirMsg:
 		m.gotDir(msg)
+	case PagesMsg:
+		// Nothing to keep: the title reads the number when it is drawn.
+	case ChangeMsg:
+		m.noteChange(msg)
 	case tea.KeyMsg:
 		// A key dismisses the failure on screen; one hidden behind an
 		// error message stays until it has been seen.
@@ -50,6 +55,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
+	case m.qr != nil:
+		return m.handleQRKey(msg)
+	case m.menu != nil:
+		return m.handleMenuKey(msg)
 	case m.viewer != nil:
 		return m.handleViewerKey(msg)
 	case m.filtering:
@@ -148,9 +157,33 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.failure, m.unseen = nil, 0 // the log shows them all
 	case "y", "Y":
 		m.copyURL(p, e.IsDir, ok, m.key == "Y")
+	case "Q":
+		m.showQR(p, e.IsDir, ok)
+	case "m":
+		m.menu = &menuState{}
 	}
 	m.clamp()
 	return m, cmd
+}
+
+// noteChange says which files live reload has just told the pages about,
+// unless an error is waiting to be seen.
+func (m *model) noteChange(paths []string) {
+	if m.flash != "" && m.flashErr {
+		return
+	}
+	var names []string
+	for _, p := range paths {
+		if n := strings.TrimPrefix(p, "/"); n != "" {
+			p = n
+		}
+		names = append(names, p)
+	}
+	list := strings.Join(names, ", ")
+	if len(names) > 3 {
+		list = strings.Join(names[:3], ", ") + fmt.Sprintf(" and %d more", len(names)-3)
+	}
+	m.setFlash("Changed "+list+" · reloading the pages that use it", false)
 }
 
 // filterKey handles a key while the filter is being typed: the list
@@ -243,11 +276,11 @@ func (m *model) copyURL(p string, isDir, ok, network bool) {
 	case u == "":
 		m.setFlash("Not served, so it has no URL to copy · s serves this folder", false)
 		return
-	case network && m.netBase == "":
+	case network && m.networkBase() == "":
 		m.setFlash("ks isn't listening on the network · start it with --host 0.0.0.0", false)
 		return
 	case network:
-		u = m.netBase + strings.TrimPrefix(u, m.base)
+		u = m.networkBase() + strings.TrimPrefix(u, m.base)
 	}
 	if err := m.copy(u); err != nil {
 		m.setFlash("Could not copy: "+err.Error(), true)

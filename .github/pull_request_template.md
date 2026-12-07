@@ -8,7 +8,7 @@
 
 ## Checklist
 
-- [ ] `make check` passes (formatting, `go vet`, tests with the race detector)
+- [ ] `make check` passes (formatting, `go vet`, staticcheck, tests with the race detector)
 - [ ] README and the help (`ks --help`, and `?` in the program) updated for user-visible changes (keys, options, environment variables)
 - [ ] `make docs` run if release notes or dependencies changed
 - [ ] Release note added to `Releases` in `internal/version/version.go`, if users will notice

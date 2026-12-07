@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/colboycolinmeeks/kooperserver/internal/version"
 )
@@ -24,9 +25,62 @@ type textView struct {
 // viewerRows is how many lines of text fit between the title and footer.
 func (m model) viewerRows() int { return max(1, m.height-2) }
 
+// viewerLines are the viewer's lines wrapped to the window, so that none
+// is cut off.
+func (m model) viewerLines() []string {
+	var out []string
+	for _, l := range m.viewer.lines {
+		out = append(out, wrapLine(l, m.width-1)...) // the view adds a space in front
+	}
+	return out
+}
+
+// wrapLine wraps s at spaces to lines of at most width cells, not
+// counting {braces}. Continuation lines are indented as far as the text of
+// s, past a bullet ("  • ") if it has one. A highlight that runs over a
+// break is closed at the end of the line and opened again on the next. A
+// word too long for a line is left whole, and is cut off when drawn.
+func wrapLine(s string, width int) []string {
+	visible := func(s string) int {
+		return runewidth.StringWidth(strings.NewReplacer("{", "", "}", "").Replace(s))
+	}
+	if visible(s) <= width {
+		return []string{s}
+	}
+	body := strings.TrimLeft(s, " ")
+	indent := strings.Repeat(" ", len(s)-len(body))
+	hang := indent
+	if strings.HasPrefix(body, "• ") {
+		hang += "  "
+	}
+	var out []string
+	line, open := indent, false // open: inside a highlight at the end of line
+	empty := true
+	for _, word := range strings.Fields(body) {
+		if !empty && visible(line)+1+visible(word) > width {
+			if open {
+				line += "}"
+			}
+			out = append(out, line)
+			line, empty = hang, true
+			if open {
+				line += "{"
+			}
+		}
+		if !empty {
+			line += " "
+		}
+		line += word
+		empty = false
+		open = strings.Count(line, "{") > strings.Count(line, "}")
+	}
+	return append(out, line)
+}
+
 func (m model) handleViewerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	v := *m.viewer // copy: the model is a value, so don't share the pointer's target
 	page := m.viewerRows()
+	total := len(m.viewerLines())
 	switch msg.String() {
 	case "ctrl+c":
 		return m, tea.Quit
@@ -44,9 +98,9 @@ func (m model) handleViewerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "home", "g":
 		v.top = 0
 	case "end", "G":
-		v.top = len(v.lines)
+		v.top = total
 	}
-	v.top = max(0, min(v.top, len(v.lines)-page))
+	v.top = max(0, min(v.top, total-page))
 	m.viewer = &v
 	return m, nil
 }
@@ -55,19 +109,21 @@ func (m model) viewerView() string {
 	t := m.theme
 	v := m.viewer
 	rows := m.viewerRows()
+	text := m.viewerLines()
+	top := max(0, min(v.top, len(text)-rows)) // the window may have grown since
 	lines := []string{m.line(t.Bar, seg{" " + v.title + " ", t.BarAccent.Bold(true)})}
-	for i := v.top; i < v.top+rows; i++ {
-		if i < len(v.lines) {
-			lines = append(lines, m.line(t.Body, highlight(" "+v.lines[i], t.Label)...))
+	for i := top; i < top+rows; i++ {
+		if i < len(text) {
+			lines = append(lines, m.line(t.Body, highlight(" "+text[i], t.Label)...))
 		} else {
 			lines = append(lines, m.line(t.Body))
 		}
 	}
 	keys := []seg{{" ", lipgloss.NewStyle()}, {"↑↓", t.BarAccent}, {" scroll  ", t.BarDim},
 		{"esc", t.BarAccent}, {" close", t.BarDim}}
-	if len(v.lines) > rows {
-		end := min(len(v.lines), v.top+rows)
-		keys = append(keys, seg{"  " + strconv.Itoa(v.top+1) + "–" + strconv.Itoa(end) + " of " + strconv.Itoa(len(v.lines)), t.BarDim})
+	if len(text) > rows {
+		end := min(len(text), top+rows)
+		keys = append(keys, seg{"  " + strconv.Itoa(top+1) + "–" + strconv.Itoa(end) + " of " + strconv.Itoa(len(text)), t.BarDim})
 	}
 	lines = append(lines, m.line(t.Bar, keys...))
 	return strings.Join(lines, "\n")
@@ -108,10 +164,12 @@ func helpLines() []string {
 		"  {b}                 open the served site's home page",
 		"  {/}                 filter by name ({enter} keeps it, {esc} clears it)",
 		"  {y}                 copy the URL     {Y}  copy its network address",
+		"  {Q}                 show the network address as a QR code, for your phone",
 		"  {L}                 request log ({f} failures only, {L} or {esc} back)",
 		"  {a}                 show and serve hidden files",
 		"  {r}                 refresh           {c}  switch colours",
 		"  {w}                 what's new        {?}  this help",
+		"  {m}                 a menu of every action, for when the footer can't fit them",
 		"  {q}                 quit",
 		"",
 		"Serving your home folder, a folder above it or the top of a disk, or",

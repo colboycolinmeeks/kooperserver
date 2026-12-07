@@ -48,7 +48,20 @@ func TestReleaseNotesMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"**" + AppName + " " + Version + " — " + ReleaseName() + "**", "\n### ", "\n- ", "`ks --version`"} {
+	// A {highlight} in the current notes comes out as `code`.
+	code := ""
+	for _, n := range Releases[0].Notes {
+		if _, rest, ok := strings.Cut(n, "{"); ok {
+			if h, _, ok := strings.Cut(rest, "}"); ok {
+				code = "`" + h + "`"
+				break
+			}
+		}
+	}
+	if code == "" {
+		t.Fatal("the current release notes have no {highlight} to check")
+	}
+	for _, want := range []string{"**" + AppName + " " + Version + " — " + ReleaseName() + "**", "\n### ", "\n- ", code} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("release notes lack %q:\n%s", want, md)
 		}

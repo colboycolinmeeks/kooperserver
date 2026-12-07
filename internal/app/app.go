@@ -118,6 +118,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	srv := server.New(root, *showHidden)
 	srv.AllowHosts = splitList(o.allowHosts)
 	srv.FollowLinks = *o.followLinks
+	srv.AllowCrossSite = *o.allowCrossSite
+	srv.Proxies = *o.proxies
 	srv.SPA = *o.spa
 	if !*o.noReload {
 		srv.Reload = server.NewReloader()
@@ -161,12 +163,31 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, textutil.Clean(l.String()))
 			mu.Unlock()
 		}
+		if rl := srv.Reload; rl != nil {
+			last := 0
+			rl.OnPages = func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if n := rl.Pages(); n != last {
+					last = n
+					fmt.Fprintf(stdout, "%s live reload: %s\n", time.Now().Format("15:04:05"), ui.PagesText(n))
+				}
+			}
+			rl.OnChange = func(paths []string) {
+				mu.Lock()
+				defer mu.Unlock()
+				fmt.Fprintf(stdout, "%s changed: %s\n", time.Now().Format("15:04:05"), textutil.Clean(strings.Join(paths, " ")))
+			}
+		}
 		go httpSrv.Serve(ln)
 		fmt.Fprintf(stdout, "ks: serving %s at %s", textutil.Clean(root), base+"/")
 		if note != "" {
 			fmt.Fprint(stdout, " ("+note+")")
 		}
 		fmt.Fprintln(stdout, " · ctrl+c stops")
+		for _, p := range srv.Proxies {
+			fmt.Fprintln(stdout, "ks: proxying", textutil.Clean(p.String()))
+		}
 		home, _ := os.UserHomeDir()
 		if server.BroadFolder(root, home) {
 			fmt.Fprintf(stderr, "ks: warning: %s is your home folder, a folder above it or the top of a disk;"+
@@ -199,11 +220,35 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	// a request never waits on the UI. Set before Serve starts, so it is
 	// never read and written at once.
 	srv.OnRequest = func(l server.RequestLog) { go p.Send(ui.RequestMsg(l)) }
+	if srv.Reload != nil {
+		srv.Reload.OnPages = func() { go p.Send(ui.PagesMsg{}) }
+		srv.Reload.OnChange = func(paths []string) { go p.Send(ui.ChangeMsg(paths)) }
+	}
 	go httpSrv.Serve(ln)
 	if _, err := p.Run(); err != nil {
 		return fail(exitError, err)
 	}
 	return exitOK
+}
+
+// proxyList collects --proxy, which can be given more than once.
+type proxyList []server.Proxy
+
+func (l *proxyList) String() string {
+	var s []string
+	for _, p := range *l {
+		s = append(s, p.String())
+	}
+	return strings.Join(s, ", ")
+}
+
+func (l *proxyList) Set(v string) error {
+	p, err := server.ParseProxy(v)
+	if err != nil {
+		return err
+	}
+	*l = append(*l, p)
+	return nil
 }
 
 // splitList splits a comma-separated option into its items.
@@ -222,6 +267,8 @@ type options struct {
 	host, themeName, allowHosts                                                      *string
 	port                                                                             *int
 	noOpen, serveOnly, showHidden, followLinks, noReload, spa, showVersion, showHelp *bool
+	allowCrossSite                                                                   *bool
+	proxies                                                                          *proxyList
 }
 
 // newFlagSet defines ks's flags. Every one must be documented in helpText;
@@ -231,19 +278,22 @@ func newFlagSet(stderr io.Writer) (*flag.FlagSet, options) {
 	fs.SetOutput(stderr)
 	fs.Usage = func() {} // --help prints the full help; errors get a hint
 	o := options{
-		host:        fs.String("host", envOr("KS_HOST", "127.0.0.1"), "address to listen on"),
-		allowHosts:  fs.String("allow-host", envOr("KS_ALLOW_HOST", ""), "more host names to answer to"),
-		port:        fs.Int("port", defaultPort, "port to listen on"),
-		noOpen:      fs.Bool("no-open", false, "don't open the browser"),
-		serveOnly:   fs.Bool("serve", false, "serve without the interactive UI"),
-		showHidden:  fs.Bool("all", false, "show and serve hidden files"),
-		followLinks: fs.Bool("follow-links", false, "serve through symlinks that lead out of the folder"),
-		noReload:    fs.Bool("no-reload", false, "turn off live reload"),
-		spa:         fs.Bool("spa", false, "serve the top index page for page URLs that don't exist"),
-		showVersion: fs.Bool("version", false, "print the version, release and build information and exit"),
-		showHelp:    fs.Bool("help", false, "show the help and exit"),
-		themeName:   fs.String("theme", envOr("KS_THEME", ui.DefaultTheme), "colour theme"),
+		host:           fs.String("host", envOr("KS_HOST", "127.0.0.1"), "address to listen on"),
+		allowHosts:     fs.String("allow-host", envOr("KS_ALLOW_HOST", ""), "more host names to answer to"),
+		port:           fs.Int("port", defaultPort, "port to listen on"),
+		noOpen:         fs.Bool("no-open", false, "don't open the browser"),
+		serveOnly:      fs.Bool("serve", false, "serve without the interactive UI"),
+		showHidden:     fs.Bool("all", false, "show and serve hidden files"),
+		followLinks:    fs.Bool("follow-links", false, "serve through symlinks that lead out of the folder"),
+		allowCrossSite: fs.Bool("allow-cross-site", false, "let pages on other sites load files from ks"),
+		proxies:        &proxyList{},
+		noReload:       fs.Bool("no-reload", false, "turn off live reload"),
+		spa:            fs.Bool("spa", false, "serve the top index page for page URLs that don't exist"),
+		showVersion:    fs.Bool("version", false, "print the version, release and build information and exit"),
+		showHelp:       fs.Bool("help", false, "show the help and exit"),
+		themeName:      fs.String("theme", envOr("KS_THEME", ui.DefaultTheme), "colour theme"),
 	}
+	fs.Var(o.proxies, "proxy", "send requests under PATH to another server: PATH=URL")
 	// Short names. The flag package accepts -x and --x alike.
 	fs.IntVar(o.port, "p", defaultPort, "short for --port")
 	fs.BoolVar(o.noOpen, "n", false, "short for --no-open")

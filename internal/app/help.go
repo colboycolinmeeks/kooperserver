@@ -24,8 +24,10 @@ Arguments:
            press s in a folder or enter on a file
 
 A folder's URL serves its index.html, or else its index.htm. A folder with
-neither shows a list of its files in the browser to choose from. Browsing in
-ks never changes what is served; only s, enter on a file, or o does.
+neither shows a list of its files in the browser to choose from. Like static
+hosts, /about serves about.html if nothing is called about, and a path with
+no file gets the site's 404.html if it has one. Browsing in ks never
+changes what is served; only s, enter on a file, or o does.
 
 Live reload: when a file the page loaded changes, the page reloads, or for
 a stylesheet, takes the new one in place. ks adds a small script to HTML
@@ -46,9 +48,22 @@ Options (before or after the folder):
                     domain at this machine (DNS rebinding). A name starting
                     with '.' allows that domain and everything under it,
                     e.g. .ngrok-free.app; * allows every name.
+      --allow-cross-site
+                    let pages on other sites load files from ks. Off by
+                    default: any site you visit could otherwise load your
+                    files into its own page, or find out which exist.
+                    Links to ks from other sites, and pages on the same
+                    site (localhost:3000 loading from localhost:8080),
+                    always work.
   -n, --no-open     don't open the browser
       --no-reload   turn off live reload: pages are sent exactly as they
                     are on disk
+      --proxy PATH=URL
+                    send requests under PATH to another server, e.g.
+                    --proxy /api=http://localhost:3000 sends /api/users to
+                    http://localhost:3000/api/users. For a site that talks
+                    to an API: it's then on the same origin, so it needs
+                    no CORS setup. Give it more than once for more paths.
       --spa         for single-page apps that route in the browser: send
                     the site's index page for any page URL that has no
                     file (requests for other files still get 404)
@@ -85,11 +100,16 @@ Keys:
   y                          copy the URL of what's under the cursor
   Y                          copy its address on your network (with
                              --host 0.0.0.0)
+  Q                          show that address as a QR code, to open it
+                             on your phone (any key closes it)
   L                          show the request log, newest first (f shows
                              only failures; L or esc goes back)
   a                          show or hide hidden files
   r                          refresh
   c                          switch colours
+  m                          a menu of every action: the footer shows
+                             only those that fit (↑↓ and enter, or an
+                             action's key; esc closes it)
   q  ctrl+c                  quit
 
 Environment:

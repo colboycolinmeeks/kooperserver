@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// writeFiles creates files under dir; names ending in '/' are folders.
+// WriteFiles creates files under dir; names ending in '/' are folders.
 func WriteFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	for name, body := range files {

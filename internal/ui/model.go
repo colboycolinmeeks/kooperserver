@@ -27,6 +27,15 @@ import (
 // program for every request.
 type RequestMsg server.RequestLog
 
+// PagesMsg says the number of pages listening for live reload may have
+// changed: send one each time the server's Reloader calls OnPages. The
+// title shows the number.
+type PagesMsg struct{}
+
+// ChangeMsg reports files that changed, as URL paths, when live reload
+// tells the pages: send one each time the Reloader calls OnChange.
+type ChangeMsg []string
+
 // Config is what the UI needs to start.
 type Config struct {
 	Server     *server.Server
@@ -56,6 +65,9 @@ func New(c Config) tea.Model {
 // browser, if there is one and the browser isn't turned off.
 func (m *model) start(startURL string) {
 	hello := version.AppName + " " + version.String() + " · w what's new · ? help · "
+	for _, p := range m.srv.Proxies {
+		hello += "proxying " + p.String() + " · "
+	}
 	switch root := m.srv.Root(); {
 	case root == "":
 		m.setFlash(hello+"Nothing is served yet: find your folder and press s, or enter on a file", false)
@@ -87,6 +99,8 @@ type model struct {
 	reqLog  []server.RequestLog // the latest requests, oldest first (L)
 	showLog bool                // the request log is on screen instead of the files
 	viewer  *textView           // help (?) or what's new (w), shown over everything; nil if none
+	qr      *qrView             // a QR code (Q), shown over everything; nil if none
+	menu    *menuState          // the menu of every action (m), over the list; nil if none
 	logOff  int                 // its scroll position
 	logBad  bool                // it shows only failed requests
 
@@ -108,7 +122,7 @@ type model struct {
 	failure *server.RequestLog
 	unseen  int
 
-	// Serving a broad folder (see broadFolder) takes the same key twice.
+	// Serving a broad folder (see server.BroadFolder) takes the same key twice.
 	key     string        // the key being handled
 	armed   *confirmation // waiting from the previous key
 	confirm *confirmation // set by this key
@@ -258,24 +272,17 @@ func (m model) prettyPath(p string) string {
 	return p
 }
 
-// urlFor is the URL of p if it is being served, else "".
-// It follows the server's rule for symlinks: see behindLink.
+// urlFor is the URL of p if it is being served, else "". A path behind a
+// symlink out of the served folder has none (see server.BehindLink).
 func (m model) urlFor(p string, isDir bool) string {
 	root := m.srv.Root()
-	if root == "" || m.behindLink(root, p) {
+	if root == "" || m.srv.BehindLink(root, p) {
 		return ""
 	}
 	return server.SiteURL(m.base, root, p, isDir)
 }
 
-// behindLink reports whether p is inside root by its path, but the server
-// won't serve it because the way there goes through a symlink out of root
-// (and --follow-links is off).
-func (m model) behindLink(root, p string) bool {
-	return root != "" && !m.srv.FollowLinks && server.Within(root, p) && server.LinksOutside(root, p)
-}
-
-// linkHint explains a path that behindLink holds back.
+// linkHint explains a path that server.BehindLink holds back.
 const linkHint = "start ks with --follow-links to serve through links that lead out of the served folder"
 
 // serve makes dir the folder being served, and reports what it serves.
@@ -314,7 +321,7 @@ func (m *model) serveFolder(dir string) {
 // (or p itself, for a folder) is served first: opening something is
 // asking for it to be served.
 func (m *model) openItem(p string, isDir bool) {
-	if m.behindLink(m.srv.Root(), p) {
+	if m.srv.BehindLink(m.srv.Root(), p) {
 		// Serving its folder instead would swap out the site it belongs to.
 		m.setFlash(filepath.Base(p)+" isn't served: it's behind a link out of the served folder · "+linkHint, true)
 		return
@@ -325,7 +332,7 @@ func (m *model) openItem(p string, isDir bool) {
 		if !isDir {
 			dir = filepath.Dir(p)
 		}
-		if m.behindLink(dir, p) {
+		if m.srv.BehindLink(dir, p) {
 			m.setFlash(filepath.Base(p)+" can't be served from "+filepath.Base(dir)+"/: it's a link out of it · "+linkHint, true)
 			return
 		}

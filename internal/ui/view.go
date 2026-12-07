@@ -93,6 +93,9 @@ func (m model) line(base lipgloss.Style, segs ...seg) string {
 }
 
 func (m model) View() string {
+	if m.qr != nil {
+		return m.qrViewString()
+	}
 	if m.viewer != nil {
 		return m.viewerView()
 	}
@@ -149,7 +152,21 @@ func (m model) View() string {
 		lines = append(lines, m.line(t.Body, seg{" Waiting for requests…", t.Dim}))
 	}
 	lines = append(lines, m.footer())
+	if m.menu != nil {
+		lines = m.drawMenu(lines)
+	}
 	return strings.Join(lines, "\n")
+}
+
+// PagesText says how many pages are listening for live reload.
+func PagesText(n int) string {
+	switch n {
+	case 0:
+		return "no pages open"
+	case 1:
+		return "1 page"
+	}
+	return fmt.Sprintf("%d pages", n)
 }
 
 func (m model) titleLine() string {
@@ -159,6 +176,12 @@ func (m model) titleLine() string {
 	if root == "" {
 		return m.line(t.Bar, seg{" ks " + version.Version + " ", t.BarAccent}, seg{" " + m.base + "/", bold},
 			seg{"   not serving anything · s serves the folder you're in", t.BarDim})
+	}
+	// Most important first, as a narrow window cuts the end off: failures,
+	// then whether live reload is listening, then the rest.
+	live := " · live reload off"
+	if m.srv.Reload != nil {
+		live = " · live: " + PagesText(m.srv.Reload.Pages())
 	}
 	more := " · no index page"
 	if idx := server.FindIndex(os.DirFS(root), "."); idx != "" {
@@ -174,10 +197,10 @@ func (m model) titleLine() string {
 	if server.BroadFolder(root, m.home) {
 		segs = append(segs, seg{" ", t.BarDim}, seg{" ⚠ everything below it ", t.Error})
 	}
-	segs = append(segs, seg{more, t.BarDim})
 	if m.failed > 0 {
 		segs = append(segs, seg{" ", t.BarDim}, seg{fmt.Sprintf(" %d failed ", m.failed), t.Error})
 	}
+	segs = append(segs, seg{live, t.BarDim}, seg{more, t.BarDim})
 	if m.listenNote != "" {
 		segs = append(segs, seg{" · " + m.listenNote, t.BarDim})
 	}
@@ -201,7 +224,7 @@ func (m model) locationLine() string {
 	case root == "":
 	case m.dir == root:
 		mark = " ● served"
-	case m.behindLink(root, m.dir):
+	case m.srv.BehindLink(root, m.dir):
 		mark = " ● not served: reached through a link out of the served folder"
 	case server.Within(root, m.dir):
 		mark = " ● inside the served folder"
@@ -363,7 +386,7 @@ func (m model) info() [2][]seg {
 		p, isDir = filepath.Join(m.dir, e.Name), e.IsDir
 	}
 
-	if m.behindLink(m.srv.Root(), p) {
+	if m.srv.BehindLink(m.srv.Root(), p) {
 		return [2][]seg{
 			{{" Path ", t.Label}, {m.prettyPath(p), plain},
 				{"  not served: behind a link out of the served folder", t.Dim}},
@@ -413,38 +436,53 @@ func (m model) info() [2][]seg {
 
 func (m model) footer() string {
 	t := m.theme
-	// Most important first: on a narrow terminal the end is cut off.
-	keys := []struct{ k, d string }{
-		{"↑↓", "move"},
-		{"←→", "up/into"},
+	// The most used keys, most important first, as many as fit whole;
+	// m (the menu of every action) and q always come last, so that
+	// whatever doesn't fit can still be found.
+	keys := []menuItem{
 		{"enter", "open"},
-		{"s", "serve this folder"},
+		{"s", "serve"},
 		{"o", "browser"},
 		{"/", "filter"},
-		{"y", "copy URL"},
 		{"L", "requests"},
-		{"b", "browse site"},
-		{"x", "stop serving"},
-		{"~", "home"},
-		{"q", "quit"},
-		{"r", "refresh"},
-		{"a", "hidden"},
-		{"c", "colours"},
+		{"y", "copy URL"},
+		{"b", "site"},
+		{"x", "stop"},
+		{"↑↓", "move"},
+		{"←→", "up/into"},
 		{"?", "help"},
-		{"w", "what's new"},
 	}
+	pinned := []menuItem{{"m", "menu"}, {"q", "quit"}}
 	switch {
 	case m.filtering:
-		keys = []struct{ k, d string }{{"type", "to filter"}, {"enter", "keep it"}, {"esc", "clear"}, {"↑↓", "move"}}
+		keys, pinned = []menuItem{{"type", "to filter"}, {"enter", "keep it"}, {"esc", "clear"}, {"↑↓", "move"}}, nil
 	case m.showLog:
-		keys = []struct{ k, d string }{{"↑↓", "scroll"}, {"f", "failures only"}, {"L esc", "back to files"}, {"q", "quit"}}
+		keys, pinned = []menuItem{{"↑↓", "scroll"}, {"f", "failures only"}, {"L esc", "back to files"}, {"q", "quit"}}, nil
 	}
+	width := func(items []menuItem) int {
+		w := 1 // the leading space
+		for i, k := range items {
+			if i > 0 {
+				w += 2
+			}
+			w += runewidth.StringWidth(k.key) + 1 + runewidth.StringWidth(k.desc)
+		}
+		return w
+	}
+	var shown []menuItem
+	for i, k := range keys {
+		if width(append(slices.Clone(keys[:i]), append([]menuItem{k}, pinned...)...)) > m.width {
+			break
+		}
+		shown = append(shown, k)
+	}
+	keys = append(shown, pinned...)
 	segs := []seg{{" ", lipgloss.NewStyle()}}
 	for i, k := range keys {
 		if i > 0 {
 			segs = append(segs, seg{"  ", t.BarDim})
 		}
-		segs = append(segs, seg{k.k, t.BarAccent}, seg{" " + k.d, t.BarDim})
+		segs = append(segs, seg{k.key, t.BarAccent}, seg{" " + k.desc, t.BarDim})
 	}
 	return m.line(t.Bar, segs...)
 }

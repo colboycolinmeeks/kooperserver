@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/colboycolinmeeks/kooperserver/internal/testutil"
@@ -422,7 +423,9 @@ func TestFollowLinks(t *testing.T) {
 	}
 }
 
-func TestLinksOutside(t *testing.T) {
+// BehindLink is how the UI knows what the server will serve, so it must
+// agree with the server's answers, with and without --follow-links.
+func TestBehindLink(t *testing.T) {
 	outside := t.TempDir()
 	testutil.WriteFiles(t, outside, map[string]string{"shared/a.css": ""})
 	dir := t.TempDir()
@@ -433,16 +436,35 @@ func TestLinksOutside(t *testing.T) {
 	if err := os.Symlink("css", filepath.Join(dir, "styles")); err != nil {
 		t.Fatal(err)
 	}
-	for p, want := range map[string]bool{
-		filepath.Join(dir, "css", "site.css"):    false,
-		filepath.Join(dir, "styles", "site.css"): false, // a link that stays inside
-		filepath.Join(dir, "assets"):             true,
-		filepath.Join(dir, "assets", "a.css"):    true,
-		filepath.Join(dir, "missing"):            false,
-	} {
-		if got := LinksOutside(dir, p); got != want {
-			t.Errorf("linksOutside(%q) = %v, want %v", p, got, want)
+	s := New(dir, false)
+	cases := []struct {
+		rel, url string
+		behind   bool
+	}{
+		{"css/site.css", "/css/site.css", false},
+		{"styles/site.css", "/styles/site.css", false}, // a link that stays inside
+		{"assets", "/assets/", true},
+		{"assets/a.css", "/assets/a.css", true},
+		{"missing", "", false}, // not a question of links
+		{".", "/", false},
+	}
+	for _, follow := range []bool{false, true} {
+		s.FollowLinks = follow
+		for _, c := range cases {
+			want := c.behind && !follow
+			if got := s.BehindLink(dir, filepath.Join(dir, c.rel)); got != want {
+				t.Errorf("follow %v: BehindLink(%q) = %v, want %v", follow, c.rel, got, want)
+			}
+			if c.url == "" {
+				continue
+			}
+			if code := get(t, s, "GET", c.url).Code; (code == 404) != want {
+				t.Errorf("follow %v: BehindLink(%q) = %v, but the server answered %d", follow, c.rel, want, code)
+			}
 		}
+	}
+	if s.BehindLink("", filepath.Join(dir, "assets")) || s.BehindLink(dir, outside) {
+		t.Error("BehindLink outside the served folder, or with nothing served")
 	}
 }
 
@@ -509,5 +531,151 @@ func TestRobots(t *testing.T) {
 		if h := get(t, s, m, "/").Header().Get("X-Robots-Tag"); h == "" {
 			t.Errorf("%s of the nothing-served page has no X-Robots-Tag", m)
 		}
+	}
+}
+
+func TestCrossSite(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFiles(t, dir, map[string]string{"index.html": "home", "secret.js": "let key = 1"})
+	s := New(dir, false)
+	s.Reload = NewReloader()
+	defer s.Close()
+	req := func(target, site, mode, dest string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", target, nil)
+		r.Host = "localhost:8080"
+		for k, v := range map[string]string{"Sec-Fetch-Site": site, "Sec-Fetch-Mode": mode, "Sec-Fetch-Dest": dest} {
+			if v != "" {
+				r.Header.Set(k, v)
+			}
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	cases := []struct {
+		what, target, site, mode, dest string
+		want                           int
+	}{
+		{"curl, no Sec-Fetch headers", "/secret.js", "", "", "", 200},
+		{"typed in the address bar", "/", "none", "navigate", "document", 200},
+		{"the page's own script", "/secret.js", "same-origin", "no-cors", "script", 200},
+		{"localhost:3000 loading from localhost:8080", "/secret.js", "same-site", "no-cors", "script", 200},
+		{"a link from another site", "/", "cross-site", "navigate", "document", 200},
+		{"another site's <script>", "/secret.js", "cross-site", "no-cors", "script", 403},
+		{"another site's <img> probe", "/secret.js", "cross-site", "no-cors", "image", 403},
+		{"another site's frame", "/", "cross-site", "navigate", "iframe", 403},
+		{"another site's fetch", "/secret.js", "cross-site", "cors", "empty", 403},
+		{"another site and ks's own URLs", reloadScript, "cross-site", "no-cors", "script", 403},
+	}
+	for _, c := range cases {
+		w := req(c.target, c.site, c.mode, c.dest)
+		if w.Code != c.want {
+			t.Errorf("%s: %d, want %d", c.what, w.Code, c.want)
+		}
+		if c.want == 403 && strings.Contains(body(t, w), "let key") {
+			t.Errorf("%s: the file was sent", c.what)
+		}
+		if got := w.Header().Get("Cross-Origin-Resource-Policy"); got != "same-site" {
+			t.Errorf("%s: Cross-Origin-Resource-Policy %q", c.what, got)
+		}
+	}
+
+	s.AllowCrossSite = true
+	w := req("/secret.js", "cross-site", "no-cors", "script")
+	if w.Code != 200 || w.Header().Get("Cross-Origin-Resource-Policy") != "" {
+		t.Errorf("--allow-cross-site: %d, Cross-Origin-Resource-Policy %q", w.Code, w.Header().Get("Cross-Origin-Resource-Policy"))
+	}
+}
+
+func TestWindowsAlias(t *testing.T) {
+	fsys := fstest.MapFS{
+		".env":         {Data: []byte("secret")},
+		"page.html":    {Data: []byte("x")},
+		"report~1.txt": {Data: []byte("a real name with ~")},
+		"sub/a~b.css":  {Data: []byte("x")},
+		"sub/.git/x":   {Data: []byte("x")},
+	}
+	for name, want := range map[string]bool{
+		"page.html":        false,
+		"report~1.txt":     false,
+		"REPORT~1.TXT":     false, // the same name: Windows ignores case
+		"sub/a~b.css":      false,
+		"ENV~1":            true, // a short name for .env
+		"sub/A~1.CSS":      true,
+		"missing~1/x":      true,
+		".env::$DATA":      true,
+		"page.html::$DATA": true,
+		"c:":               true,
+		`sub\.git\x`:       true,
+		`sub\a~b.css`:      true,
+	} {
+		if got := windowsAlias("windows", fsys, name); got != want {
+			t.Errorf("windows: windowsAlias(%q) = %v, want %v", name, got, want)
+		}
+		if windowsAlias("linux", fsys, name) {
+			t.Errorf("linux: windowsAlias(%q) = true; ~, : and \\ are ordinary there", name)
+		}
+	}
+}
+
+func TestNotFoundPage(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFiles(t, dir, map[string]string{"index.html": "home", ".env": "secret"})
+	s := New(dir, false)
+	if w := get(t, s, "GET", "/missing"); w.Code != 404 || !strings.Contains(body(t, w), "404 page not found") {
+		t.Errorf("without a 404.html: %d %q", w.Code, body(t, w))
+	}
+
+	testutil.WriteFiles(t, dir, map[string]string{"404.html": "<body>lost</body>"})
+	for _, target := range []string{"/missing", "/deep/missing.js", "/.env"} {
+		w := get(t, s, "GET", target)
+		if w.Code != 404 || body(t, w) != "<body>lost</body>" || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
+			t.Errorf("%s: %d %q", target, w.Code, body(t, w))
+		}
+	}
+	if w := get(t, s, "HEAD", "/missing"); w.Code != 404 || w.Body.Len() != 0 {
+		t.Errorf("HEAD: %d with %d bytes", w.Code, w.Body.Len())
+	}
+
+	// With live reload: the script, and the page reloads when 404.html
+	// changes, or when the missing file appears.
+	s.Reload = NewReloader()
+	defer s.Close()
+	if b := body(t, get(t, s, "GET", "/missing")); b != "<body>lost"+reloadTag+"</body>" {
+		t.Errorf("404.html with live reload: %q", b)
+	}
+	if len(s.Reload.urls[filepath.Join(dir, "404.html")]) == 0 || len(s.Reload.urls[filepath.Join(dir, "missing")]) == 0 {
+		t.Error("neither 404.html nor the missing file is watched")
+	}
+	get(t, s, "GET", "/.env")
+	if _, ok := s.Reload.urls[filepath.Join(dir, ".env")]; ok {
+		t.Error("a hidden file was watched")
+	}
+}
+
+func TestCleanURLs(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFiles(t, dir, map[string]string{
+		"about.html": "about", "blog/post.html": "post", "docs.html": "docs page", "docs/index.html": "docs folder",
+		".secret.html": "secret",
+	})
+	s := New(dir, false)
+	for target, want := range map[string]string{
+		"/about":      "about",
+		"/about.html": "about",
+		"/blog/post":  "post",
+	} {
+		if w := get(t, s, "GET", target); w.Code != 200 || body(t, w) != want {
+			t.Errorf("%s: %d %q, want %q", target, w.Code, body(t, w), want)
+		}
+	}
+	if w := get(t, s, "GET", "/about/"); w.Code != 404 {
+		t.Errorf("/about/ (where relative links would break): %d", w.Code)
+	}
+	if w := get(t, s, "GET", "/docs"); w.Code != 301 {
+		t.Errorf("/docs: a folder wins over docs.html, as before: %d", w.Code)
+	}
+	if w := get(t, s, "GET", "/.secret"); w.Code != 404 {
+		t.Errorf("a clean URL for a hidden page: %d", w.Code)
 	}
 }

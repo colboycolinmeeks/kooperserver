@@ -17,7 +17,7 @@ import (
 	"github.com/colboycolinmeeks/kooperserver/internal/version"
 )
 
-// entry is one file or folder in a listing.
+// Entry is one file or folder in a listing.
 type Entry struct {
 	Name    string
 	IsDir   bool
@@ -27,7 +27,7 @@ type Entry struct {
 	Broken  bool // a symlink whose target is missing, or can't be reached
 }
 
-// listDir lists the folder dir of fsys: folders first, then files, each
+// ListDir lists the folder dir of fsys: folders first, then files, each
 // sorted by name ignoring case. Symlinks are described by their target.
 func ListDir(fsys fs.FS, dir string, showHidden bool) ([]Entry, error) {
 	des, err := fs.ReadDir(fsys, dir)
@@ -66,7 +66,7 @@ func ListDir(fsys fs.FS, dir string, showHidden bool) ([]Entry, error) {
 	return out, nil
 }
 
-// humanSize formats a byte count: "512 B", "1.2 KB", "3.4 MB".
+// HumanSize formats a byte count: "512 B", "1.2 KB", "3.4 MB".
 func HumanSize(n int64) string {
 	const unit = 1024
 	if n < unit {

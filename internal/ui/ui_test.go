@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -322,9 +323,9 @@ func TestFoldersAreReadInTheBackground(t *testing.T) {
 	m, dir, _ := testModel(t, site)
 	// Going into docs starts a read; until it is done, the current folder
 	// stays on screen and the location line says what is being read.
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
 	m = next.(model)
-	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = next.(model)
 	if cmd == nil {
 		t.Fatal("enter on a folder didn't start a read")
@@ -670,5 +671,254 @@ func TestBWThemeHasNoColours(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.ANSI256)
 	if v := m.View(); regexp.MustCompile(`\x1b\[[0-9;]*(3[0-9]|4[0-9]|9[0-7]|10[0-7])[;m]`).MatchString(v) {
 		t.Errorf("bw view contains colour codes: %q", v)
+	}
+}
+
+// The title says whether live reload is listening, and a change says which
+// files it told the pages about.
+func TestLiveReloadStatus(t *testing.T) {
+	m, dir, _ := testModel(t, site)
+	m.srv.SetRoot(dir)
+	m.width = 200
+	if v := m.View(); !strings.Contains(v, "live reload off") {
+		t.Error("without live reload, the title doesn't say it's off")
+	}
+	m.srv.Reload = server.NewReloader()
+	if v := m.View(); !strings.Contains(v, "live: no pages open") {
+		t.Error("the title doesn't say no pages are listening")
+	}
+
+	m = apply(m, ChangeMsg{"/about.html", "/css/site.css"})
+	if !strings.Contains(m.View(), "Changed about.html, css/site.css · reloading the pages that use it") {
+		t.Errorf("no note of the change: %q", m.flash)
+	}
+	m = apply(m, ChangeMsg{"/", "/a", "/b", "/c", "/d"})
+	if m.flash != "Changed /, a, b and 2 more · reloading the pages that use it" {
+		t.Errorf("many changes: %q", m.flash)
+	}
+	m.setFlash("Could not open the browser", true)
+	m = apply(m, ChangeMsg{"/about.html"})
+	if m.flash != "Could not open the browser" {
+		t.Error("a change replaced an error that hadn't been seen")
+	}
+
+	for n, want := range map[int]string{0: "no pages open", 1: "1 page", 7: "7 pages"} {
+		if got := PagesText(n); got != want {
+			t.Errorf("PagesText(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+// Q shows the network address as a QR code, drawn so that reading the
+// characters back gives the code's modules exactly.
+func TestQRCode(t *testing.T) {
+	m, dir, _ := testModel(t, site)
+	m.srv.SetRoot(dir)
+	m = press(m, "Q")
+	if m.qr != nil || !strings.Contains(m.flash, "start it with --host 0.0.0.0") {
+		t.Fatalf("not on the network: qr %v, flash %q", m.qr != nil, m.flash)
+	}
+
+	m.netBase = "http://192.168.1.20:1"
+	m.width, m.height = 100, 40
+	m = press(m, "Q")
+	if m.qr == nil {
+		t.Fatalf("no QR code: %q", m.flash)
+	}
+	if !strings.HasPrefix(m.qr.url, "http://192.168.1.20:1/") {
+		t.Errorf("the code is for %q, want the network address", m.qr.url)
+	}
+	view := ansi.Strip(m.View())
+	if !strings.Contains(view, m.qr.url) {
+		t.Error("the URL isn't shown with the code")
+	}
+
+	// Read the code back from the screen: each cell is two modules.
+	code := m.qr.code
+	var grid [][]bool // light modules
+	for _, line := range strings.Split(view, "\n") {
+		trimmed := strings.Trim(line, " ")
+		if !strings.ContainsAny(trimmed, "█▀▄") {
+			continue
+		}
+		start := strings.IndexAny(line, "█▀▄") // the quiet margin starts the row
+		cells := []rune(line[start:])[:code.Size+8]
+		top, bottom := make([]bool, len(cells)), make([]bool, len(cells))
+		for i, c := range cells {
+			top[i] = c == '█' || c == '▀'
+			bottom[i] = c == '█' || c == '▄'
+		}
+		grid = append(grid, top, bottom)
+	}
+	if len(grid) < code.Size+8 {
+		t.Fatalf("read %d rows of modules, want %d", len(grid), code.Size+8)
+	}
+	for y := 0; y < code.Size+8; y++ {
+		for x := 0; x < code.Size+8; x++ {
+			cx, cy := x-4, y-4
+			want := cx < 0 || cy < 0 || cx >= code.Size || cy >= code.Size || !code.Black(cx, cy)
+			if grid[y][x] != want {
+				t.Fatalf("module (%d, %d) is light=%v on screen, want %v", x, y, grid[y][x], want)
+			}
+		}
+	}
+
+	m = press(m, "j")
+	if m.qr != nil {
+		t.Error("a key didn't close the QR code")
+	}
+
+	// Too small a window says how big it must be.
+	m.height = 10
+	m = press(m, "Q")
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Make the window at least") {
+		t.Errorf("a window too small for the code: %q", v)
+	}
+
+	// Listening on a LAN address of its own also counts as the network.
+	m = press(m, "esc")
+	m.netBase, m.base = "", "http://192.168.1.20:1"
+	if m.networkBase() != "http://192.168.1.20:1" {
+		t.Errorf("networkBase with --host on a LAN address: %q", m.networkBase())
+	}
+	m.base = "http://127.0.0.1:1"
+	if m.networkBase() != "" {
+		t.Errorf("networkBase on loopback: %q", m.networkBase())
+	}
+}
+
+// The footer shows whole keys only, as many as fit, and always ends with
+// the menu and quit, however narrow the window.
+func TestFooterFits(t *testing.T) {
+	m, dir, _ := testModel(t, site)
+	m.srv.SetRoot(dir)
+	for _, w := range []int{30, 44, 60, 80, 120, 200} {
+		m.width = w
+		f := strings.TrimRight(ansi.Strip(m.footer()), " ")
+		if !strings.HasSuffix(f, "m menu  q quit") {
+			t.Errorf("width %d: footer %q doesn't end with the menu and quit", w, f)
+		}
+		if strings.Contains(f, "…") {
+			t.Errorf("width %d: footer %q has a key cut off", w, f)
+		}
+		if w >= 44 && !strings.HasPrefix(f, " enter open  s serve") {
+			t.Errorf("width %d: footer %q doesn't start with the most used keys", w, f)
+		}
+	}
+	m.width = 200
+	if f := ansi.Strip(m.footer()); !strings.Contains(f, "? help") {
+		t.Errorf("a wide footer should have room for help: %q", f)
+	}
+	m.filtering = true
+	if f := ansi.Strip(m.footer()); !strings.Contains(f, "type to filter") || strings.Contains(f, "m menu") {
+		t.Errorf("filter footer: %q", f)
+	}
+}
+
+// m opens a menu of every action; enter or an action's key runs it.
+func TestMenu(t *testing.T) {
+	m, dir, _ := testModel(t, site)
+	m.srv.SetRoot(dir)
+	m = press(m, "m")
+	if m.menu == nil {
+		t.Fatal("m didn't open the menu")
+	}
+	v := ansi.Strip(m.View())
+	for _, want := range []string{"Menu · every action", "▶enter", "show the network address as a QR code", "esc closes"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("menu lacks %q", want)
+		}
+	}
+	lines := strings.Split(v, "\n")
+	if !strings.HasSuffix(strings.TrimRight(lines[len(lines)-1], " "), "q quit") {
+		t.Error("the menu covered the footer")
+	}
+
+	// Move to refresh and run it with enter.
+	for m.menu != nil && menuItems[m.menu.cur].key != "r" {
+		m = press(m, "down")
+	}
+	m = press(m, "enter")
+	if m.menu != nil || m.flash != "Refreshed" {
+		t.Errorf("enter on refresh: menu %v, flash %q", m.menu != nil, m.flash)
+	}
+
+	// An action's own key runs it at once.
+	m = press(m, "m", "w")
+	if m.menu != nil || m.viewer == nil || !strings.Contains(m.viewer.title, "What's new") {
+		t.Error("w in the menu didn't open What's new")
+	}
+	m = press(m, "esc", "m", "z") // not an action: stays open
+	if m.menu == nil {
+		t.Error("a key that isn't an action closed the menu")
+	}
+	m = press(m, "esc")
+	if m.menu != nil {
+		t.Error("esc didn't close the menu")
+	}
+
+	// In a short window it scrolls, and says where it is.
+	m.height = 14
+	m = press(m, "m", "G")
+	v = ansi.Strip(m.View())
+	if !strings.Contains(v, "▶q") || !strings.Contains(v, fmt.Sprintf("of %d", len(menuItems))) {
+		t.Errorf("a short menu at its end:\n%s", v)
+	}
+	m = press(m, "esc")
+
+	// The menu and the help list the same keys.
+	help := strings.Join(helpLines(), "\n")
+	for _, it := range menuItems {
+		if !strings.Contains(help, "{"+it.key+"}") {
+			t.Errorf("the menu has %q, which the help doesn't", it.key)
+		}
+	}
+}
+
+func TestWrapLine(t *testing.T) {
+	cases := []struct {
+		in    string
+		width int
+		want  []string
+	}{
+		{"short", 20, []string{"short"}},
+		{"{--proxy} is long", 14, []string{"{--proxy} is", "long"}}, // braces don't count
+		{"  • one two three four", 12, []string{"  • one two", "    three", "    four"}},
+		{"  plain words here", 10, []string{"  plain", "  words", "  here"}},
+		{"a {b c d} e", 4, []string{"a {b}", "{c d}", "e"}}, // a highlight over a break
+		{"averyveryverylongword x", 5, []string{"averyveryverylongword", "x"}},
+	}
+	for _, c := range cases {
+		if got := wrapLine(c.in, c.width); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("wrapLine(%q, %d) = %q, want %q", c.in, c.width, got, c.want)
+		}
+	}
+}
+
+// What's new and help wrap to the window: nothing is cut off.
+func TestViewerWraps(t *testing.T) {
+	m, _, _ := testModel(t, site)
+	for _, key := range []string{"w", "?"} {
+		for _, w := range []int{50, 80} {
+			m.width, m.height = w, 400
+			m = press(m, key)
+			for _, l := range strings.Split(ansi.Strip(m.View()), "\n") {
+				if strings.Contains(l, "…") {
+					t.Errorf("%s at width %d: a line is cut off: %q", key, w, l)
+				}
+			}
+			m = press(m, "esc")
+		}
+	}
+
+	// Scrolling counts wrapped lines: the end shows the last one.
+	m.width, m.height = 50, 12
+	m = press(m, "w", "G")
+	v := ansi.Strip(m.View())
+	lines := strings.Split(v, "\n")
+	footer := lines[len(lines)-1]
+	total := len(m.viewerLines())
+	if !strings.Contains(footer, fmt.Sprintf("of %d", total)) || !strings.Contains(footer, fmt.Sprintf("–%d of", total)) {
+		t.Errorf("at the end, the footer says %q; want the last of %d lines shown", footer, total)
 	}
 }
